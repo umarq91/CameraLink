@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key><string>en</string>
+	<key>CFBundleDisplayName</key><string>CameraLink</string>
+	<key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+	<key>CFBundleIconName</key><string>AppIcon</string>
+	<key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key><string>APPL</string>
+	<key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
+	<key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
+	<key>CFBundleURLTypes</key>
+	<array><dict><key>CFBundleURLName</key><string>app.camlink.pair</string><key>CFBundleURLSchemes</key><array><string>camlink</string></array></dict></array>
+	<key>LSRequiresIPhoneOS</key><true/>
+	<key>NSCameraUsageDescription</key><string>CameraLink streams your camera to your Mac for recording and OBS.</string>
+	<key>NSMicrophoneUsageDescription</key><string>CameraLink can send the iPhone microphone to your Mac when you choose it as the audio source.</string>
+	<key>NSLocalNetworkUsageDescription</key><string>CameraLink connects to your Mac over Wi-Fi.</string>
+	<key>NSBonjourServices</key><array><string>_camlink._tcp</string></array>
+	<key>UIFileSharingEnabled</key><true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key><true/>
+	<key>UILaunchScreen</key><dict><key>UIColorName</key><string></string></dict>
+	<key>UIRequiresFullScreen</key><true/>
+	<key>UIStatusBarHidden</key><true/>
+	<key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+	<key>UIApplicationSupportsIndirectInputEvents</key><true/>
+</dict>
+</plist>

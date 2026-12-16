@@ -1,0 +1,206 @@
+import Foundation
+import Testing
+@testable import CameraLinkCore
+
+@Suite struct WireTests {
+    let samples: [WireMessage] = [
+        .control(.hello(Hello(deviceName: "Test", model: "iPhone16,1", systemVersion: "18.2", cameras: [
+            CameraInfo(id: "c1", name: "Back Wide", position: .back, lens: .wide,
+                       formats: [.init(width: 3840, height: 2160, maxFPS: 60, hdr: true)],
+                       minZoom: 1, maxZoom: 10, hasTorch: true, manualFocus: true, manualExposure: true,
+                       minISO: 32, maxISO: 3072, minShutter: 0.0001, maxShutter: 0.5)]))),
+        .control(.config(StreamConfig(cameraID: "c1", canvas: .feed4x5))),
+        .control(.control(CameraControl(zoom: 2, focus: .init(mode: .locked, lensPosition: 0.5)))),
+        .control(.requestKeyframe),
+        .control(.backup(start: true)),
+        .videoFormat(.init(stream: 0, codec: .hevc, width: 1080, height: 1920, parameterSets: [Data([1, 2, 3]), Data([4]), Data()])),
+        .videoFrame(.init(stream: 0, isKeyframe: true, ptsNanos: -123_456_789_000, durationNanos: 33_333_333, data: Data(repeating: 7, count: 5000))),
+        .audioFormat(.init(sampleRate: 48000, channels: 1)),
+        .audioPCM(.init(ptsNanos: 42, samples: Data([0, 1, 2, 3]))),
+        .ping(seq: 9, t0: 1_000_000),
+        .pong(seq: 9, t0: 1_000_000, t1: Int64.max),
+    ]
+
+    @Test func roundTripEveryMessage() throws {
+        for m in samples {
+            let encoded = try Wire.encode(m)
+            var d = WireStreamDecoder()
+            d.append(encoded)
+            #expect(try d.next() == m)
+            #expect(try d.next() == nil)
+        }
+    }
+
+    @Test func decodesAcrossArbitraryChunkBoundaries() throws {
+        var all = Data()
+        for m in samples { all.append(try Wire.encode(m)) }
+        var d = WireStreamDecoder()
+        var out: [WireMessage] = []
+        var i = 0
+        var chunk = 1
+        while i < all.count {
+            let end = min(all.count, i + chunk)
+            d.append(all.subdata(in: i..<end))
+            while let m = try d.next() { out.append(m) }
+            i = end
+            chunk = chunk * 3 % 997 + 1   // varied chunk sizes, including 1-byte
+        }
+        #expect(out == samples)
+    }
+
+    @Test func skipsUnknownTypesAndRejectsOversize() throws {
+        var d = WireStreamDecoder()
+        d.append(Data([0, 0, 0, 2, 0x7F, 0xAA]))          // unknown type 0x7F
+        d.append(try Wire.encode(.ping(seq: 1, t0: 2)))
+        #expect(try d.next() == .ping(seq: 1, t0: 2))
+
+        var bad = WireStreamDecoder()
+        bad.append(Data([0x7F, 0xFF, 0xFF, 0xFF]))
+        #expect(throws: WireError.self) { _ = try bad.next() }
+    }
+
+    @Test func unknownControlTypeDecodesAsUnknown() throws {
+        let json = #"{"type":"teleprompter","text":"hi"}"#.data(using: .utf8)!
+        #expect(try JSONDecoder().decode(ControlMessage.self, from: json) == .unknown("teleprompter"))
+    }
+}
+
+@Suite struct CanvasTests {
+    let sensor1080 = IntSize(width: 1920, height: 1080)
+    let sensor4K = IntSize(width: 3840, height: 2160)
+
+    @Test func portraitRotationSwapsDimensions() {
+        #expect(CanvasGeometry.rotatedSize(sensor: sensor1080, rotation: 90) == IntSize(width: 1080, height: 1920))
+        #expect(CanvasGeometry.rotatedSize(sensor: sensor1080, rotation: 270) == IntSize(width: 1080, height: 1920))
+        #expect(CanvasGeometry.rotatedSize(sensor: sensor1080, rotation: 0) == sensor1080)
+    }
+
+    @Test func nineBySixteenFrom1080IsPassthrough() {
+        let src = CanvasGeometry.rotatedSize(sensor: sensor1080, rotation: 90)
+        #expect(CanvasGeometry.isPassthrough(source: src, canvas: .portrait1080))
+    }
+
+    @Test func fourByFiveCropsHeightOnlyAndKeepsAspect() {
+        let src = IntSize(width: 1080, height: 1920)
+        let crop = CanvasGeometry.cropRect(source: src, canvas: .feed4x5)
+        #expect(crop == IntRect(x: 0, y: 284, width: 1080, height: 1350))
+        #expect(CanvasGeometry.outputSize(source: src, canvas: .feed4x5) == IntSize(width: 1080, height: 1350))
+    }
+
+    @Test func squareFromPortrait() {
+        let crop = CanvasGeometry.cropRect(source: IntSize(width: 1080, height: 1920), canvas: .square1080)
+        #expect(crop.width == 1080 && crop.height == 1080 && crop.y == 420)
+    }
+
+    @Test func neverUpscales() {
+        // 1440x2560 requested but only a 1080p sensor mode → clamp to 1080x1920 (same aspect).
+        let src = IntSize(width: 1080, height: 1920)
+        #expect(CanvasGeometry.outputSize(source: src, canvas: .portrait1440) == IntSize(width: 1080, height: 1920))
+        // From 4K portrait it scales down to the exact canvas.
+        let src4k = CanvasGeometry.rotatedSize(sensor: sensor4K, rotation: 90)
+        #expect(CanvasGeometry.outputSize(source: src4k, canvas: .portrait1440) == IntSize(width: 1440, height: 2560))
+        #expect(Canvas.portrait1440.requiredCaptureHeight == 2160)
+        #expect(Canvas.portrait1080.requiredCaptureHeight == 1080)
+    }
+
+    @Test func landscapeCanvasUsesNoRotation() {
+        #expect(Canvas.landscape1080.rotation == 0)
+        #expect(Canvas.portrait1080.rotation == 90)
+    }
+}
+
+@Suite struct ClockSyncTests {
+    /// Simulates a remote clock with a fixed offset plus drift, and jittery asymmetric network delay.
+    @Test func tracksOffsetAndDriftUnderJitter() {
+        var est = ClockSyncEstimator()
+        var rng = SystemRandomNumberGenerator()
+        let trueOffset: Int64 = 5_000_000_000_123  // remote is ~5000 s ahead
+        let driftPPM = 40.0
+        func remote(_ local: Int64) -> Int64 { local + trueOffset + Int64(Double(local) * driftPPM / 1e6) }
+
+        var local: Int64 = 0
+        for _ in 0..<120 {   // two minutes of 1 Hz pings
+            let up = Int64.random(in: 500_000...8_000_000, using: &rng)      // 0.5–8 ms
+            let down = Int64.random(in: 500_000...8_000_000, using: &rng)
+            let t0 = local
+            let t1 = remote(local + up)
+            let t3 = local + up + down
+            est.add(t0: t0, t1: t1, t3: t3)
+            local += 1_000_000_000
+        }
+        #expect(est.isSynced)
+        let errNow = abs(est.offset(atLocal: local) - (remote(local) - local))
+        #expect(errNow < 3_000_000, "offset error \(errNow) ns")   // < 3 ms
+        #expect(abs(est.driftPPM - driftPPM) < 15, "drift \(est.driftPPM) ppm")
+
+        // Mapping a remote timestamp back to local is consistent.
+        let r = remote(local)
+        #expect(abs(est.toLocal(remote: r) - local) < 3_000_000)
+    }
+
+    @Test func singleSampleGivesMidpointOffset() {
+        var est = ClockSyncEstimator()
+        est.add(t0: 1000, t1: 10_500, t3: 2000)
+        #expect(est.offset(atLocal: 1500) == 9000)
+    }
+}
+
+@Suite struct PairingTests {
+    @Test func urlRoundTrip() throws {
+        let rec = PairingRecord.generate(macID: "ABC-123", macName: "Omer’s MacBook Pro")
+        let parsed = try #require(PairingRecord(url: rec.url))
+        #expect(parsed == rec)
+        #expect(PairingRecord(url: URL(string: "camlink://pair?id=x&key=short")!) == nil)
+    }
+}
+
+@Suite struct PrompterTests {
+    @Test func wordCountAndDuration() {
+        let p = PrompterState(text: "one two  three\nfour\tfive ", wordsPerMinute: 150)
+        #expect(p.wordCount == 5)
+        #expect(abs(p.duration - 2.0) < 1e-9)
+    }
+
+    @Test func progressAdvancesOnlyWhilePlaying() {
+        var p = PrompterState(text: Array(repeating: "word", count: 120).joined(separator: " "), playing: false, progress: 0.25, wordsPerMinute: 120)
+        #expect(p.progress(after: 10) == 0.25)
+        p.playing = true
+        #expect(abs(p.progress(after: 30) - 0.75) < 1e-9)   // 60 s script, 30 s → +0.5
+        #expect(p.progress(after: 1000) == 1)
+    }
+
+    @Test func roundTripsOverTheWire() throws {
+        let p = PrompterState(text: "Hello — world ✨", showOnPhone: true, playing: true, progress: 0.4, wordsPerMinute: 170, phoneFontSize: 34, mirrored: true)
+        let data = try JSONEncoder().encode(ControlMessage.prompter(p))
+        #expect(try JSONDecoder().decode(ControlMessage.self, from: data) == .prompter(p))
+    }
+
+    @Test func phoneCommandsRoundTripAndUnknownIsIgnored() throws {
+        for cmd in [PrompterCommand.show, .hide, .toggle, .restart, .back, .forward, .slower, .faster] {
+            let data = try JSONEncoder().encode(ControlMessage.prompterCommand(cmd))
+            #expect(try JSONDecoder().decode(ControlMessage.self, from: data) == .prompterCommand(cmd))
+        }
+        let future = Data(#"{"type":"prompterCommand","command":"teleport"}"#.utf8)
+        #expect(try JSONDecoder().decode(ControlMessage.self, from: future) == .unknown("prompterCommand"))
+    }
+
+    @Test func withheldStateCarriesOnlyAvailability() throws {
+        // What the Mac sends while "Show on iPhone" is off: no text, just the flag.
+        var s = PrompterState(text: "")
+        s.scriptAvailable = true
+        let decoded = try JSONDecoder().decode(ControlMessage.self, from: JSONEncoder().encode(ControlMessage.prompter(s)))
+        guard case .prompter(let p) = decoded else { Issue.record("wrong type"); return }
+        #expect(p.text.isEmpty && p.scriptAvailable == true && !p.showOnPhone)
+        // Older senders omit the field.
+        let old = Data(#"{"type":"prompter","prompter":{"text":"","showOnPhone":false,"playing":false,"progress":0,"wordsPerMinute":140,"phoneFontSize":30,"mirrored":false}}"#.utf8)
+        guard case .prompter(let o) = try JSONDecoder().decode(ControlMessage.self, from: old) else { Issue.record("wrong type"); return }
+        #expect(o.scriptAvailable == nil)
+    }
+
+    @Test func usbPairingAndPhoneScriptRoundTrip() throws {
+        let rec = PairingRecord.generate(macID: "m1", macName: "Studio Mac")
+        for m in [ControlMessage.pairOverUSB(rec), .prompterText("Line one\nLine two ✨"), .prompterCommand(.textLarger), .prompterCommand(.reset), .prompterCommand(.toEnd), .prompterSeek(0.42)] {
+            #expect(try JSONDecoder().decode(ControlMessage.self, from: JSONEncoder().encode(m)) == m)
+        }
+    }
+}
