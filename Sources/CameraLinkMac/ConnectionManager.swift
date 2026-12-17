@@ -174,9 +174,16 @@ final class ConnectionManager {
         case .usb(let id, _):
             mux.connect(deviceID: id, port: Wire.usbPort) { [weak self] result in
                 Task { @MainActor in
+                    guard let self else { return }
+                    // The tunnel opens asynchronously: if another device was picked meanwhile, drop this late result
+                    // instead of replacing the user's choice (and leaking that connection).
+                    guard self.current?.id == device.id else {
+                        if case .success(let nw) = result { nw.cancel() }
+                        return
+                    }
                     switch result {
-                    case .success(let nw): self?.begin(FramedConnection(connection: nw, kind: .usb, queue: self!.sessionQueue), device: device)
-                    case .failure(let e): self?.handleFailure(device, attempt: attempt, reason: String(describing: e))
+                    case .success(let nw): self.begin(FramedConnection(connection: nw, kind: .usb, queue: self.sessionQueue), device: device)
+                    case .failure(let e): self.handleFailure(device, attempt: attempt, reason: String(describing: e))
                     }
                 }
             }

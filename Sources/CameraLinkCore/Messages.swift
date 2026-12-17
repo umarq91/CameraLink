@@ -74,13 +74,15 @@ public struct StreamConfig: Codable, Hashable, Sendable {
     public var hdr: Bool
     public var phoneAudio: Bool
     public var localBackup: Bool
+    /// How the phone is held. nil (older Macs) = use `canvas.rotation` as-is.
+    public var mount: Mount?
 
     public init(cameraID: String? = nil, captureHeight: Int = 1080, fps: Int = 30, canvas: Canvas = .portrait1080,
                 codec: VideoCodecName = .hevc, bitrateKbps: Int = 20_000, stabilization: Stabilization = .standard,
-                hdr: Bool = false, phoneAudio: Bool = false, localBackup: Bool = false) {
+                hdr: Bool = false, phoneAudio: Bool = false, localBackup: Bool = false, mount: Mount? = .auto) {
         self.cameraID = cameraID; self.captureHeight = captureHeight; self.fps = fps; self.canvas = canvas
         self.codec = codec; self.bitrateKbps = bitrateKbps; self.stabilization = stabilization; self.hdr = hdr
-        self.phoneAudio = phoneAudio; self.localBackup = localBackup
+        self.phoneAudio = phoneAudio; self.localBackup = localBackup; self.mount = mount
     }
 }
 
@@ -159,12 +161,17 @@ public struct PhoneStatus: Codable, Equatable, Sendable {
     public var lensPosition: Double?
     public var temperature: Double?
     public var zoom: Double?
+    /// Rotation the camera is actually using (0/90/180/270), so the Mac knows how the phone is held.
+    public var rotation: Int?
+    /// The phone's own orientation right now (horizon-level angle), even while a take holds the old one.
+    public var deviceRotation: Int?
     public init(battery: Double, charging: Bool, thermal: ThermalLevel, fps: Double, bitrateKbps: Int, width: Int, height: Int,
                 cameraID: String?, backupRecording: Bool, iso: Double? = nil, shutter: Double? = nil, lensPosition: Double? = nil,
-                temperature: Double? = nil, zoom: Double? = nil) {
+                temperature: Double? = nil, zoom: Double? = nil, rotation: Int? = nil, deviceRotation: Int? = nil) {
         self.battery = battery; self.charging = charging; self.thermal = thermal; self.fps = fps; self.bitrateKbps = bitrateKbps
         self.width = width; self.height = height; self.cameraID = cameraID; self.backupRecording = backupRecording
         self.iso = iso; self.shutter = shutter; self.lensPosition = lensPosition; self.temperature = temperature; self.zoom = zoom
+        self.rotation = rotation; self.deviceRotation = deviceRotation
     }
 }
 
@@ -195,12 +202,15 @@ public enum ControlMessage: Equatable, Sendable {
     /// Mac → iPhone, sent only over a USB link (the cable is already trusted): the Wi-Fi pairing key,
     /// so Wi-Fi works afterwards without scanning a QR code.
     case pairOverUSB(PairingRecord)
+    /// Mac → iPhone: a take started/stopped. While recording the phone keeps its orientation (an auto-rotate mid-take
+    /// would change the frame size) and shows a REC badge.
+    case recording(Bool)
     /// A message type this build does not know; ignored by receivers.
     case unknown(String)
 }
 
 extension ControlMessage: Codable {
-    private enum Key: String, CodingKey { case type, hello, config, control, status, error, start, prompter, command, text, pairing, position }
+    private enum Key: String, CodingKey { case type, hello, config, control, status, error, start, prompter, command, text, pairing, position, active }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Key.self)
@@ -214,6 +224,7 @@ extension ControlMessage: Codable {
         case "error": self = .error(try c.decode(RemoteError.self, forKey: .error))
         case "backup": self = .backup(start: try c.decode(Bool.self, forKey: .start))
         case "prompter": self = .prompter(try c.decode(PrompterState.self, forKey: .prompter))
+        case "recording": self = .recording(try c.decode(Bool.self, forKey: .active))
         case "pairOverUSB": self = .pairOverUSB(try c.decode(PairingRecord.self, forKey: .pairing))
         case "prompterSeek": self = .prompterSeek(try c.decode(Double.self, forKey: .position))
         case "prompterText": self = .prompterText(try c.decode(String.self, forKey: .text))
@@ -236,6 +247,7 @@ extension ControlMessage: Codable {
         case .backup(let start): try c.encode("backup", forKey: .type); try c.encode(start, forKey: .start)
         case .prompter(let p): try c.encode("prompter", forKey: .type); try c.encode(p, forKey: .prompter)
         case .pairOverUSB(let r): try c.encode("pairOverUSB", forKey: .type); try c.encode(r, forKey: .pairing)
+        case .recording(let on): try c.encode("recording", forKey: .type); try c.encode(on, forKey: .active)
         case .prompterSeek(let p): try c.encode("prompterSeek", forKey: .type); try c.encode(p, forKey: .position)
         case .prompterText(let t): try c.encode("prompterText", forKey: .type); try c.encode(t, forKey: .text)
         case .prompterCommand(let cmd): try c.encode("prompterCommand", forKey: .type); try c.encode(cmd, forKey: .command)

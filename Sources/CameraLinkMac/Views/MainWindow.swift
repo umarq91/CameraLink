@@ -29,11 +29,7 @@ struct MainWindow: View {
                 SourcePickers()
             }
             ToolbarItemGroup(placement: .primaryAction) {
-                Picker("Canvas", selection: Binding(get: { model.config.canvas }, set: { model.config.canvas = $0 })) {
-                    ForEach(Canvas.presets, id: \.self) { Text($0.label).tag($0) }
-                }
-                .frame(width: 190)
-                .help("Output canvas — what the recording and OBS receive")
+                CanvasToolbarPicker()
                 Button { model.showPairing = true } label: { Label("Pair iPhone", systemImage: "qrcode") }
                     .help("Pair an iPhone for Wi-Fi")
                 Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.right") }
@@ -73,6 +69,11 @@ struct StageView: View {
                 }
                 Spacer()
                 VStack(spacing: 6) {
+                    if let w = model.orientationWarning, model.preview.hasVideo {
+                        Label(w, systemImage: "rotate.right")
+                            .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                            .padding(.horizontal, 10).padding(.vertical, 5).background(.blue.opacity(0.75), in: Capsule())
+                    }
                     if let w = model.analysis.exposureWarning, model.preview.hasVideo {
                         Label(w, systemImage: "exclamationmark.triangle.fill")
                             .font(.caption.weight(.semibold)).foregroundStyle(.yellow)

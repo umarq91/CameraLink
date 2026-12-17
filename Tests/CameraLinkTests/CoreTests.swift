@@ -113,7 +113,8 @@ import Testing
     /// Simulates a remote clock with a fixed offset plus drift, and jittery asymmetric network delay.
     @Test func tracksOffsetAndDriftUnderJitter() {
         var est = ClockSyncEstimator()
-        var rng = SystemRandomNumberGenerator()
+        // Seeded, so the test is repeatable: with unseeded jitter an unlucky run could cross the 3 ms bound by chance.
+        var rng = SplitMix64(seed: 0xC0FFEE)
         let trueOffset: Int64 = 5_000_000_000_123  // remote is ~5000 s ahead
         let driftPPM = 40.0
         func remote(_ local: Int64) -> Int64 { local + trueOffset + Int64(Double(local) * driftPPM / 1e6) }
@@ -136,6 +137,28 @@ import Testing
         // Mapping a remote timestamp back to local is consistent.
         let r = remote(local)
         #expect(abs(est.toLocal(remote: r) - local) < 3_000_000)
+    }
+
+    /// What A/V sync depends on is the offset, not the drift figure (which is noisy with a 64-sample window).
+    /// Over ten minutes of 1 Hz pings with 40 ppm drift and 0.5–8 ms random one-way delays, the offset error
+    /// must stay under 3 ms for every one of 50 different random runs (measured worst case: ~1.8 ms).
+    @Test func offsetStaysAccurateOverTenMinutesForManyRandomRuns() {
+        for seed in 1...50 {
+            var rng = SplitMix64(seed: UInt64(seed))
+            var est = ClockSyncEstimator()
+            let trueOffset: Int64 = -3_000_000_000_777
+            func remote(_ l: Int64) -> Int64 { l + trueOffset + Int64(Double(l) * 40 / 1e6) }
+            var local: Int64 = 0
+            var worst: Int64 = 0
+            for i in 0..<600 {
+                let up = Int64.random(in: 500_000...8_000_000, using: &rng)
+                let down = Int64.random(in: 500_000...8_000_000, using: &rng)
+                est.add(t0: local, t1: remote(local + up), t3: local + up + down)
+                local += 1_000_000_000
+                if i >= 30 { worst = max(worst, abs(est.offset(atLocal: local) - (remote(local) - local))) }
+            }
+            #expect(worst < 3_000_000, "seed \(seed): worst offset error \(worst) ns")
+        }
     }
 
     @Test func singleSampleGivesMidpointOffset() {
@@ -202,5 +225,99 @@ import Testing
         for m in [ControlMessage.pairOverUSB(rec), .prompterText("Line one\nLine two ✨"), .prompterCommand(.textLarger), .prompterCommand(.reset), .prompterCommand(.toEnd), .prompterSeek(0.42)] {
             #expect(try JSONDecoder().decode(ControlMessage.self, from: JSONEncoder().encode(m)) == m)
         }
+    }
+}
+
+@Suite struct OrientationAndRatioTests {
+    @Test func namedShapesFitTheirTier() {
+        func size(_ a: Canvas.Aspect, _ t: Int) -> String { let c = Canvas.make(a, tier: t); return "\(c.width)x\(c.height)" }
+        #expect(size(.portrait9x16, 1080) == "1080x1920")
+        #expect(size(.landscape16x9, 1080) == "1920x1080")
+        #expect(size(.landscape16x9, 2160) == "3840x2160")
+        #expect(size(.landscape4x3, 1080) == "1440x1080")
+        #expect(size(.cinema21x9, 1080) == "1920x822")
+        #expect(size(.portrait4x5, 1080) == "1080x1350")
+        #expect(size(.square, 1440) == "1440x1440")
+        #expect(size(.landscape191, 1080) == "1920x1006")
+        #expect(Canvas.make(.landscape4x3, tier: 1080).tier == 1080)
+        #expect(Canvas.make(.portrait9x16, tier: 2160).tier == 2160)
+    }
+
+    @Test func customRatios() throws {
+        let c = try #require(Canvas.custom(w: 2.39, h: 1, tier: 1080))
+        #expect(c.aspect == .custom && c.width == 1920 && c.height == 804 && c.ratioText == "2.39:1")
+        #expect(c.orientation == .horizontal && c.rotation == 0)
+        let v = try #require(Canvas.custom(w: 9, h: 19.5, tier: 1080))  // modern phone screen shape, vertical
+        #expect(v.orientation == .vertical && v.height == 1920 && v.width == 886)
+        // Typing a known shape snaps to it.
+        #expect(Canvas.custom(w: 16, h: 9, tier: 1080)?.aspect == .landscape16x9)
+        #expect(Canvas.custom(w: 0, h: 9, tier: 1080) == nil)
+        #expect(Canvas.custom(w: 9, h: 100, tier: 1080) == nil)
+    }
+
+    @Test func horizontalFromSidewaysPhoneIsFullQualityButFromUprightIsCropped() {
+        let sensor = IntSize(width: 1920, height: 1080)
+        let c = Canvas.make(.landscape16x9, tier: 1080)
+        let sideways = CanvasGeometry.rotatedSize(sensor: sensor, rotation: Mount.auto.rotation(deviceAngle: 0, canvas: c))
+        #expect(CanvasGeometry.isPassthrough(source: sideways, canvas: c))
+        let upright = CanvasGeometry.rotatedSize(sensor: sensor, rotation: 90)
+        #expect(CanvasGeometry.outputSize(source: upright, canvas: c) == IntSize(width: 1080, height: 606))
+        #expect(CanvasGeometry.coverage(source: upright, canvas: c) < 0.35)
+        // 21:9 from a sideways phone: a clean centred crop, never stretched.
+        let wide = Canvas.make(.cinema21x9, tier: 1080)
+        #expect(CanvasGeometry.cropRect(source: sideways, canvas: wide) == IntRect(x: 0, y: 128, width: 1920, height: 822))
+    }
+
+    @Test func mountResolution() {
+        let v = Canvas.portrait1080, h = Canvas.make(.landscape16x9, tier: 1080)
+        #expect(Mount.auto.rotation(deviceAngle: nil, canvas: v) == 90)
+        #expect(Mount.auto.rotation(deviceAngle: nil, canvas: h) == 0)
+        #expect(Mount.auto.rotation(deviceAngle: 178, canvas: v) == 180)
+        #expect(Mount.auto.rotation(deviceAngle: -90, canvas: v) == 270)
+        #expect(Mount.upright.rotation(deviceAngle: 0, canvas: h) == 90)
+        #expect(Mount.sidewaysFlipped.rotation(deviceAngle: 90, canvas: v) == 180)
+    }
+
+    @Test func takeHoldsOrientationButFixedMountsStillApply() {
+        var cfg = StreamConfig(canvas: Canvas.make(.landscape16x9, tier: 1080), mount: .auto)
+        #expect(cfg.resolvedRotation(deviceAngle: 0) == 0)
+        // The phone turns upright mid-take: the take keeps 0°; after it, the phone follows.
+        #expect(cfg.resolvedRotation(deviceAngle: 90, heldRotation: 0) == 0)
+        #expect(cfg.resolvedRotation(deviceAngle: 90) == 90)
+        cfg.mount = .sideways
+        #expect(cfg.resolvedRotation(deviceAngle: 90, heldRotation: 90) == 0)
+        cfg.mount = nil   // older Mac: the canvas rotation, as before
+        cfg.canvas.rotation = 180
+        #expect(cfg.resolvedRotation(deviceAngle: 90) == 180)
+    }
+
+    @Test func wireCompatibility() throws {
+        // New fields round-trip…
+        var cfg = StreamConfig(canvas: try #require(Canvas.custom(w: 2.39, h: 1, tier: 1080)), mount: .sideways)
+        cfg.fps = 25
+        for m in [ControlMessage.config(cfg), .recording(true), .recording(false)] {
+            #expect(try JSONDecoder().decode(ControlMessage.self, from: JSONEncoder().encode(m)) == m)
+        }
+        // …an older Mac's config (no mount, no ratioLabel) still decodes…
+        let old = #"{"type":"config","config":{"captureHeight":1080,"fps":30,"canvas":{"aspect":"9:16","width":1080,"height":1920,"rotation":90},"codec":"hevc","bitrateKbps":20000,"stabilization":"standard","hdr":false,"phoneAudio":false,"localBackup":false}}"#
+        guard case .config(let c) = try JSONDecoder().decode(ControlMessage.self, from: Data(old.utf8)) else { Issue.record("not config"); return }
+        #expect(c.mount == nil && c.canvas.rotation == 90)
+        // …and a shape from a newer build becomes custom instead of failing the whole message.
+        let newer = old.replacingOccurrences(of: #""aspect":"9:16""#, with: #""aspect":"65:24""#)
+        guard case .config(let n) = try JSONDecoder().decode(ControlMessage.self, from: Data(newer.utf8)) else { Issue.record("not config"); return }
+        #expect(n.canvas.aspect == .custom && n.canvas.width == 1080)
+    }
+}
+
+/// Tiny deterministic random generator for tests (SplitMix64).
+struct SplitMix64: RandomNumberGenerator {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }

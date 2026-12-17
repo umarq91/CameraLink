@@ -23,6 +23,22 @@ final class CaptureController: NSObject, @unchecked Sendable {
     private(set) var device: AVCaptureDevice?
     private(set) var appliedConfig: StreamConfig?
 
+    // Orientation. Apple's rotation coordinator reports how the phone is held (horizon-level angle, already
+    // debounced to real orientations; lying flat keeps the last one). With the Auto mount we follow it.
+    private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
+    private var rotationObservation: NSKeyValueObservation?
+    private var pendingRotation: DispatchWorkItem?
+    /// How the phone is held right now (0/90/180/270), nil until known. Session queue.
+    private(set) var deviceAngle: Int?
+    /// Rotation the data output is using.
+    private(set) var activeRotation = 90
+    /// While a take records, the frame size must not change: keep the current rotation (fixed mounts still apply).
+    var holdRotation = false {
+        didSet { if !holdRotation { sessionQueue.async { self.scheduleRotationCheck(after: 0.1) } } }
+    }
+    /// The phone turned and the stream should be rebuilt in the new orientation (called on the session queue).
+    var onRotationNeeded: (() -> Void)?
+
     var videoHandler: ((CMSampleBuffer) -> Void)?
     var audioHandler: ((CMSampleBuffer) -> Void)?
     var onQRCode: ((String) -> Void)?
@@ -130,6 +146,7 @@ final class CaptureController: NSObject, @unchecked Sendable {
             }
         }
         device = dev
+        observeRotation(of: dev)
 
         if !session.outputs.contains(videoOutput) {
             videoOutput.alwaysDiscardsLateVideoFrames = true
@@ -176,8 +193,10 @@ final class CaptureController: NSObject, @unchecked Sendable {
         videoOutput.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
 
         if let conn = videoOutput.connection(with: .video) {
-            let angle = CGFloat(config.canvas.rotation)
-            if conn.isVideoRotationAngleSupported(angle) { conn.videoRotationAngle = angle } else { onError?("Rotation \(Int(angle))° unsupported") }
+            let rotation = resolveRotation(config)
+            let angle = CGFloat(rotation)
+            if conn.isVideoRotationAngleSupported(angle) { conn.videoRotationAngle = angle; activeRotation = rotation }
+            else { onError?("Rotation \(Int(angle))° unsupported") }
             if conn.isVideoStabilizationSupported {
                 conn.preferredVideoStabilizationMode = switch config.stabilization {
                 case .off: .off
@@ -193,7 +212,40 @@ final class CaptureController: NSObject, @unchecked Sendable {
         configureAudio(enabled: config.phoneAudio)
         appliedConfig = config
         let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        return CanvasGeometry.rotatedSize(sensor: IntSize(width: Int(dims.width), height: Int(dims.height)), rotation: config.canvas.rotation)
+        return CanvasGeometry.rotatedSize(sensor: IntSize(width: Int(dims.width), height: Int(dims.height)), rotation: activeRotation)
+    }
+
+    /// The rotation for a config: a fixed mount wins; Auto follows the phone unless a take holds it.
+    /// An older Mac sends no mount: use the canvas's own rotation, as before.
+    private func resolveRotation(_ config: StreamConfig) -> Int {
+        config.resolvedRotation(deviceAngle: deviceAngle, heldRotation: holdRotation && appliedConfig != nil ? activeRotation : nil)
+    }
+
+    private func observeRotation(of dev: AVCaptureDevice) {
+        guard rotationCoordinator?.device != dev else { return }
+        let coord = AVCaptureDevice.RotationCoordinator(device: dev, previewLayer: nil)
+        rotationCoordinator = coord
+        deviceAngle = Mount.snap(Int(coord.videoRotationAngleForHorizonLevelCapture.rounded()))
+        rotationObservation = coord.observe(\.videoRotationAngleForHorizonLevelCapture, options: [.new]) { [weak self] c, _ in
+            let a = Mount.snap(Int(c.videoRotationAngleForHorizonLevelCapture.rounded()))
+            self?.sessionQueue.async {
+                guard let self, a != self.deviceAngle else { return }
+                self.deviceAngle = a
+                // Wait a moment: someone turning the phone passes through angles they don't mean to keep.
+                self.scheduleRotationCheck(after: 0.6)
+            }
+        }
+    }
+
+    private func scheduleRotationCheck(after delay: Double) {
+        pendingRotation?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let cfg = self.appliedConfig, !self.holdRotation, cfg.mount == .auto,
+                  self.resolveRotation(cfg) != self.activeRotation else { return }
+            self.onRotationNeeded?()
+        }
+        pendingRotation = work
+        sessionQueue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 
     private func configureAudio(enabled: Bool) {
@@ -291,7 +343,7 @@ final class CaptureController: NSObject, @unchecked Sendable {
 
     /// Output-frame normalized point → sensor (landscape) point of interest for the current rotation.
     private func devicePoint(x: Double, y: Double) -> CGPoint {
-        switch appliedConfig?.canvas.rotation ?? 90 {
+        switch activeRotation {
         case 90: CGPoint(x: y, y: 1 - x)
         case 270: CGPoint(x: 1 - y, y: x)
         case 180: CGPoint(x: 1 - x, y: 1 - y)

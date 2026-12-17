@@ -29,7 +29,13 @@ final class AppModel {
     private(set) var analysis = FrameAnalyzer.Result()
     private(set) var remoteError: String?
 
-    var config: StreamConfig = AppModel.loadConfig() { didSet { saveConfig(); pushConfig() } }
+    var config: StreamConfig = AppModel.loadConfig() {
+        didSet {
+            // Platform safe zones are for vertical video; switch to a guide that means something on a wide frame.
+            if !config.canvas.isPortrait, guide.verticalOnly { guide = .titleSafe }
+            saveConfig(); pushConfig()
+        }
+    }
     var control = CameraControl()
     var guide: FramingGuide = .reels
     var showGrid = true
@@ -59,9 +65,24 @@ final class AppModel {
         audio.onSample = { [weak self] s in self?.recorder.appendAudio(s) }
         analyzer.onResult = { [weak self] r in Task { @MainActor in self?.analysis = r } }
         recorder.setAudioOffset(ms: audio.avOffsetMs)
+        // Tell the phone while a take is under way (countdown included) so it keeps its orientation.
+        recorder.onStateChange = { [weak self] st in
+            guard let self else { return }
+            let active = st != .idle
+            if active != self.phoneRecordingFlag { self.phoneRecordingFlag = active; self.connection.session?.send(.recording(active)) }
+        }
+        // Don't wait for a window: if macOS restores none, the app must still find and connect to the phone.
+        Task { @MainActor [weak self] in self?.start() }
     }
+    @ObservationIgnored private var phoneRecordingFlag = false
 
+    @ObservationIgnored private var started = false
+
+    /// Starts discovery and connections. Called from init (so it never depends on a window being restored)
+    /// and again from the main window's onAppear; only the first call does anything.
     func start() {
+        guard !started else { return }
+        started = true
         connection.start()
         // In automated E2E runs the phone mic is used, so don't trigger the Mac microphone prompt.
         if !ProcessInfo.processInfo.arguments.contains("--e2e-phone-audio") { audio.start() }
@@ -86,6 +107,7 @@ final class AppModel {
                 s?.send(.config(self.effectiveConfig))
                 s?.send(.control(CameraControl(skinSmoothing: self.smoothSkin ? self.smoothSkinAmount : 0)))
                 self.prompter.resend()
+                if self.recorder.state != .idle { s?.send(.recording(true)) }
             }
         }
         s.onStatus = { [weak self] st in Task { @MainActor in self?.status = st } }
@@ -104,18 +126,23 @@ final class AppModel {
         s.onCompressedSample = { sample in recorder.appendVideo(sample) }
         s.onPhoneAudio = { [weak self] sample in
             guard let self else { return }
+            // Learn the phone's audio format right here, on the media queue: a take that starts before the next
+            // main-thread hop must still get an audio track.
+            let fmt = CMSampleBufferGetFormatDescription(sample)
+            self.phoneAudioFormatUnsafe = fmt
+            if self.phoneMicSelectedUnsafe { recorder.setAudioFormat(fmt); recorder.appendAudio(sample) }
             Task { @MainActor in
                 guard self.audio.usesPhoneMic else { return }
                 self.audio.meter(sample)
-                self.recorder.setAudioFormat(CMSampleBufferGetFormatDescription(sample))
             }
-            if self.phoneMicSelectedUnsafe { recorder.appendAudio(sample) }
         }
     }
 
     /// Snapshot flags readable from media queues.
     @ObservationIgnored nonisolated(unsafe) private var vcamEnabledUnsafe = true
     @ObservationIgnored nonisolated(unsafe) private var phoneMicSelectedUnsafe = false
+    /// Last audio format the phone sent (media queue writes, main reads at record start).
+    @ObservationIgnored nonisolated(unsafe) private var phoneAudioFormatUnsafe: CMFormatDescription?
 
     func syncFlags() {
         vcamEnabledUnsafe = virtualCameraEnabled
@@ -214,13 +241,17 @@ final class AppModel {
                                 codec: stats.codec == .hevc ? "HEVC" : "H.264", fps: effectiveConfig.fps,
                                 audioSource: audio.usesPhoneMic ? "iPhone microphone" : (audio.inputs.first { $0.id == audio.selectedID }?.name ?? "none"),
                                 status: .recording)
-        recorder.startWithCountdown(metadata: meta, audioFormat: audio.usesPhoneMic ? nil : audio.formatDescription)
+        recorder.startWithCountdown(metadata: meta, audioFormat: audio.usesPhoneMic ? phoneAudioFormatUnsafe : audio.formatDescription)
     }
 
     // MARK: Persistence
 
     private static func loadConfig() -> StreamConfig {
-        guard let d = UserDefaults.standard.data(forKey: "streamConfig"), let c = try? JSONDecoder().decode(StreamConfig.self, from: d) else { return StreamConfig() }
+        guard let d = UserDefaults.standard.data(forKey: "streamConfig"), var c = try? JSONDecoder().decode(StreamConfig.self, from: d) else { return StreamConfig() }
+        if c.mount == nil {
+            // Saved by an older build, where the mount was the canvas rotation: upright → Auto, others stay fixed.
+            c.mount = switch c.canvas.rotation { case 0: .sideways; case 180: .sidewaysFlipped; case 270: .upsideDown; default: .auto }
+        }
         return c
     }
 

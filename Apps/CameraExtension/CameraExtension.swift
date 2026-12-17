@@ -24,6 +24,8 @@ struct VCFormat { let width: Int32; let height: Int32 }
 let supportedFormats: [VCFormat] = [
     .init(width: 1080, height: 1920), .init(width: 1440, height: 2560), .init(width: 1080, height: 1350),
     .init(width: 1080, height: 1080), .init(width: 1920, height: 1080), .init(width: 720, height: 1280), .init(width: 1280, height: 720),
+    // Added for horizontal and other shapes (appended so existing format indices keep their meaning).
+    .init(width: 2560, height: 1440), .init(width: 3840, height: 2160), .init(width: 1440, height: 1080), .init(width: 1080, height: 1440),
 ]
 let frameRate: Int32 = 30
 

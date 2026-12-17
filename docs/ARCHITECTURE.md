@@ -23,7 +23,7 @@
                                                            ┌──────────────────────────▼────────────────────────────┐
                                                            │ CameraLinkCameraExtension (CMIOExtension, sandboxed)  │
                                                            │  sink stream ─▶ source stream "CameraLink iPhone      │
-                                                           │  Camera" (1080×1920, 1440×2560, 1080×1350, 1:1, 16:9) │
+                                                           │  Camera" (vertical + horizontal sizes up to 4K)       │
                                                            └──────────────────────────┬────────────────────────────┘
                                                                                       ▼
                                                                           OBS / Zoom / QuickTime (AVFoundation device)
@@ -33,8 +33,8 @@
 
 ```mermaid
 flowchart LR
-    cam[Sensor frame<br/>e.g. 1920×1080] -->|connection rotates 90°| rot[Portrait buffer<br/>1080×1920]
-    rot -->|9:16? passthrough<br/>4:5 / 1:1? GPU crop| canvas[Canvas-size frame]
+    cam[Sensor frame<br/>e.g. 1920×1080] -->|connection rotates<br/>90° upright · 0° sideways| rot[Rotated buffer<br/>1080×1920 or 1920×1080]
+    rot -->|same shape? passthrough<br/>otherwise centred GPU crop| canvas[Canvas-size frame]
     canvas -->|faces found & enabled| skin[SkinSmoother<br/>Core Image + Vision]
     canvas -->|otherwise| enc
     skin --> enc[VTCompressionSession<br/>HEVC / H.264, HW]
@@ -89,7 +89,8 @@ The Mac is the single source of truth, so the two screens can't disagree. The ph
 |---|---|
 | **Phone encodes, Mac remuxes (passthrough)** | One hardware encode at full quality. The recording is bit-for-bit the stream the phone produced: no generational loss, minimal CPU on the Mac. |
 | **Physical rotation in the capture connection** | It produces real portrait buffers (1080×1920) for the encoder, OBS and the file. No `preferredTransform` games that some apps (and OBS) ignore. |
-| **Crop before encode only when needed** | 9:16 from a portrait sensor frame is passthrough. 4:5 and 1:1 are a GPU clean-aperture crop. Never stretched, never upscaled (`CanvasGeometry`, tested). |
+| **Crop before encode only when needed** | 9:16 from an upright phone and 16:9 from a sideways one are passthrough. Every other shape, custom ratios included, is a centred GPU crop. Never stretched, never upscaled (`CanvasGeometry`, tested). |
+| **The phone decides the rotation, the Mac decides the shape** | The Mac sends a canvas (any even W×H) and a mount. With *Auto* the phone follows `AVCaptureDevice.RotationCoordinator`, waits 0.6 s so a phone being turned doesn't flap, and rebuilds the encoder at the new size. While the Mac says a take is recording, the rotation is held, so a file never changes size halfway through. The rule lives in `StreamConfig.resolvedRotation` and is shared by the phone and the test sender. |
 | **TCP, not UDP/WebRTC** | Lossless delivery matters for recording. On USB and a good LAN, head-of-line blocking is negligible. Backpressure (drop to next keyframe past 1.5 s of backlog) bounds latency. No dependencies. |
 | **usbmuxd** for USB | The only supported way to get a socket to an app over the cable. Our own client (~200 lines) instead of libimobiledevice/peertalk. |
 | **TLS-PSK with QR-shared 256-bit key** | Network.framework-native encryption and authentication with no certificates. The QR code carries full-entropy key material. |

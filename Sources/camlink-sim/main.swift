@@ -8,6 +8,11 @@ import CameraLinkMedia
 // config (canvas, fps, codec, bitrate), streaming an orientation test card instead of camera frames.
 //
 //   swift run camlink-sim [--name NAME] [--pair 'camlink://pair?...'] [--audio] [--usb-port N] [--wifi-port N]
+//                         [--held upright|sideways] [--turn-after SECONDS]
+//
+// --held says how the simulated phone is held (default: unknown, so Auto matches the canvas); --turn-after turns
+// it the other way that many seconds after the first take starts — to test that a take keeps its orientation and
+// that the stream follows the phone once the take ends.
 //
 // The Mac app connects via "Direct (127.0.0.1)" for the USB-equivalent plain path, or via Bonjour
 // (TLS-PSK) after passing the pairing link shown in the Mac app's Pair sheet.
@@ -22,6 +27,8 @@ let name = opt("--name") ?? "CameraLink Simulator"
 let usbPort = UInt16(opt("--usb-port") ?? "") ?? Wire.usbPort
 let wifiPort = UInt16(opt("--wifi-port") ?? "") ?? Wire.wifiPort
 let sendAudio = args.contains("--audio")
+let heldArg: Int? = switch opt("--held") { case "upright"?: 90; case "sideways"?: 0; default: nil }
+let turnAfter = Double(opt("--turn-after") ?? "")
 var pairings: [PairingRecord] = []
 if let p = opt("--pair") {
     guard let url = URL(string: p), let rec = PairingRecord(url: url) else { print("invalid --pair URL"); exit(2) }
@@ -42,6 +49,10 @@ final class Simulator: @unchecked Sendable {
     var audioPhase = 0.0
     var fpsCounter: [Date] = []
     var zoom = 1.0
+    var deviceAngle: Int? = heldArg
+    var rotation = 90
+    var recording = false
+    var turnScheduled = false
 
     static let cameras = [
         CameraInfo(id: "sim-back-wide", name: "Simulated Back Wide", position: .back, lens: .wide,
@@ -84,6 +95,19 @@ final class Simulator: @unchecked Sendable {
         case .control(let k):
             if let z = k.zoom { zoom = z }
             print("camera control: \(k)")
+        case .recording(let on):
+            recording = on
+            print(on ? "recording: orientation held" : "recording stopped")
+            if on, let t = turnAfter, !turnScheduled {
+                turnScheduled = true
+                queue.asyncAfter(deadline: .now() + t) { [self] in
+                    let current = deviceAngle ?? (config.canvas.isPortrait ? 90 : 0)
+                    deviceAngle = Mount.isPortrait(rotation: current) ? 0 : 90
+                    print("turned the phone \(deviceAngle == 0 ? "sideways" : "upright")\(recording ? " (during the take)" : "")")
+                    followRotation()
+                }
+            }
+            if !on { followRotation() }
         default: break
         }
     }
@@ -91,7 +115,8 @@ final class Simulator: @unchecked Sendable {
     func reconfigure() {
         encoder?.invalidate()
         let sensor = config.captureHeight >= 2160 ? IntSize(width: 3840, height: 2160) : IntSize(width: 1920, height: 1080)
-        let rotated = CanvasGeometry.rotatedSize(sensor: sensor, rotation: config.canvas.rotation)
+        rotation = config.resolvedRotation(deviceAngle: deviceAngle, heldRotation: recording && encoder != nil ? rotation : nil)
+        let rotated = CanvasGeometry.rotatedSize(sensor: sensor, rotation: rotation)
         outSize = CanvasGeometry.outputSize(source: rotated, canvas: config.canvas)
         pattern = TestPattern(width: outSize.width, height: outSize.height)
         link.targetBitrateKbps = config.bitrateKbps
@@ -108,6 +133,15 @@ final class Simulator: @unchecked Sendable {
         t.resume()
         timer = t
         if config.phoneAudio || sendAudio { link.sendAudioFormat(.init(sampleRate: 48000, channels: 1)) }
+    }
+
+    /// Like the phone: with the Auto mount, rebuild the stream when the phone has turned — unless a take is recording.
+    func followRotation() {
+        guard config.mount == .auto, !recording,
+              config.resolvedRotation(deviceAngle: deviceAngle) != rotation else { return }
+        print("rotating to \(config.resolvedRotation(deviceAngle: deviceAngle))°")
+        reconfigure()
+        sendStatus()
     }
 
     func tick() {
@@ -142,7 +176,8 @@ final class Simulator: @unchecked Sendable {
             link.sendStatus(PhoneStatus(battery: 0.8, charging: true, thermal: .nominal, fps: Double(fpsCounter.count),
                                         bitrateKbps: link.measuredKbps, width: outSize.width, height: outSize.height,
                                         cameraID: config.cameraID, backupRecording: false, iso: 100, shutter: 1.0 / 60,
-                                        lensPosition: 0.5, temperature: 5200, zoom: zoom))
+                                        lensPosition: 0.5, temperature: 5200, zoom: zoom,
+                                        rotation: rotation, deviceRotation: deviceAngle))
         }
     }
 }

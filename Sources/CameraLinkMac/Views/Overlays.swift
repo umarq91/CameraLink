@@ -38,7 +38,7 @@ struct PreviewOverlay: View {
                     p.move(to: CGPoint(x: r.midX, y: r.midY - 14)); p.addLine(to: CGPoint(x: r.midX, y: r.midY + 14))
                     ctx.stroke(p, with: .color(.white.opacity(0.8)), lineWidth: 1)
                 }
-                if let ins = guide.insets, frameSize.height > frameSize.width {
+                if let ins = guide.insets, !guide.verticalOnly || frameSize.height > frameSize.width {
                     let safe = CGRect(x: r.minX + r.width * ins.left, y: r.minY + r.height * ins.top,
                                       width: r.width * (1 - ins.left - ins.right), height: r.height * (1 - ins.top - ins.bottom))
                     // Shade the areas covered by platform UI.

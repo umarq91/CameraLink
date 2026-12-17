@@ -18,6 +18,12 @@ final class PhoneModel {
     private(set) var interruption: String?
     private(set) var lastError: String?
     private(set) var backupRecording = false
+    /// The Mac is recording a take (the phone keeps its orientation until it stops).
+    private(set) var macRecording = false
+    /// Rotation in use (90 = upright). Drives the on-screen size chip and tells the Mac how the phone is held.
+    private(set) var rotation = 90
+    /// Set when the phone is held the wrong way for the canvas (most of the picture would be cropped away).
+    private(set) var orientationHint: String?
     private(set) var thermal: ThermalLevel = .nominal
     private(set) var battery: Double = 1
     private(set) var charging = false
@@ -86,13 +92,17 @@ final class PhoneModel {
         capture.onError = { msg in Task { @MainActor in self.lastError = msg } }
         capture.onInterruption = { msg in Task { @MainActor in self.interruption = msg } }
         capture.onQRCode = { [weak self] code in self?.handleQR(code) }
+        capture.onRotationNeeded = { [weak self] in Task { @MainActor in self.map { $0.apply($0.config) } } }
 
         sender.onNeedKeyframe = { [pipeline] in pipeline.requestKeyframe() }
         sender.onControl = { [weak self] c in Task { @MainActor in self?.handle(c) } }
         sender.onConnectionChange = { [weak self] conn in
             Task { @MainActor in
                 guard let self else { return }
-                if let conn { self.link = .connected(conn.kind, self.macName); self.syncDraftIfNeeded() } else { self.link = .waiting; self.prompter = nil; self.scriptAvailable = false }
+                if let conn { self.link = .connected(conn.kind, self.macName); self.syncDraftIfNeeded() } else {
+                    self.link = .waiting; self.prompter = nil; self.scriptAvailable = false
+                    self.macRecording = false; self.updateRotationHold()
+                }
             }
         }
         server.onConnection = { [sender] conn in sender.attach(conn) }
@@ -119,6 +129,9 @@ final class PhoneModel {
             if let s = k.skinSmoothing { pipeline.skin.setStrength(s) }
             capture.apply(k)
         case .backup(let start): setBackup(start)
+        case .recording(let on):
+            macRecording = on
+            updateRotationHold()
         case .pairOverUSB(let rec):
             // Accept a pairing key only over the cable (USB is trusted; Wi-Fi peers must already be paired).
             guard case .connected(.usb, _) = link else { break }
@@ -135,11 +148,17 @@ final class PhoneModel {
         let previous = config
         config = cfg
         sender.targetBitrateKbps = cfg.bitrateKbps
-        capture.apply(cfg) { [pipeline] rotated in
+        capture.apply(cfg) { [pipeline, capture] rotated in
             guard let rotated else { return }
             let out = CanvasGeometry.outputSize(source: rotated, canvas: cfg.canvas)
+            let rotation = capture.activeRotation
+            let coverage = CanvasGeometry.coverage(source: rotated, canvas: cfg.canvas)
             pipeline.reconfigure(config: cfg, source: rotated, output: out)
-            Task { @MainActor in self.outputSize = out }
+            Task { @MainActor in
+                self.outputSize = out; self.rotation = rotation
+                self.orientationHint = coverage >= 0.5 ? nil : Self.hint(for: cfg)
+                self.sendStatus()   // tell the Mac right away, not at the next 1 s tick
+            }
         }
         if cfg.localBackup != previous.localBackup { setBackup(cfg.localBackup) }
     }
@@ -151,7 +170,20 @@ final class PhoneModel {
             }
         }
         backupRecording = on
+        updateRotationHold()
     }
+
+    private static func hint(for cfg: StreamConfig) -> String {
+        let shape = cfg.canvas.isPortrait ? "upright" : "sideways"
+        switch cfg.mount {
+        case .auto?: return "\(cfg.canvas.ratioText) needs the phone \(shape) — turn it for full quality"
+        case nil: return "\(cfg.canvas.ratioText) is cropped from this angle"
+        default: return "\(cfg.canvas.ratioText) is cropped — set the mount to \(shape) on the Mac"
+        }
+    }
+
+    /// Keep the orientation fixed while anything is being recorded (Mac take or phone backup).
+    private func updateRotationHold() { capture.holdRotation = macRecording || backupRecording }
 
     private func tick() {
         fps = pipeline.measuredFPS
@@ -163,15 +195,20 @@ final class PhoneModel {
         case .critical: .critical
         @unknown default: .nominal
         }
-        let live = capture.liveValues
         let state = UIDevice.current.batteryState
         self.thermal = thermal
         battery = Double(max(0, UIDevice.current.batteryLevel))
         charging = state == .charging || state == .full
+        sendStatus()
+    }
+
+    private func sendStatus() {
+        let live = capture.liveValues
         sender.sendStatus(PhoneStatus(battery: battery, charging: charging,
                                       thermal: thermal, fps: fps, bitrateKbps: kbps, width: outputSize.width, height: outputSize.height,
                                       cameraID: capture.device?.uniqueID, backupRecording: backupRecording,
-                                      iso: live?.iso, shutter: live?.shutter, lensPosition: live?.lens, temperature: live?.temperature, zoom: live?.zoom))
+                                      iso: live?.iso, shutter: live?.shutter, lensPosition: live?.lens, temperature: live?.temperature, zoom: live?.zoom,
+                                      rotation: rotation, deviceRotation: capture.deviceAngle))
     }
 
     /// At `.critical` the system will soon stop the camera; drop to 30 fps to stay alive and tell the Mac.

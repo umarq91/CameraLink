@@ -88,7 +88,7 @@ sequenceDiagram
 - **Middle:** the live preview, plus the recording bar along the bottom.
 - **Right:** the inspector:
   - **Camera:** lens, zoom, exposure, focus, white balance, look, torch.
-  - **Format:** presets, canvas, frame rate, codec, bitrate, guides.
+  - **Format:** presets, canvas (orientation, shape, resolution, phone mount), frame rate, codec, bitrate, guides.
   - **Audio:** microphone, level, A/V offset.
   - **Record:** folder, project, file format.
   - **Script:** the teleprompter.
@@ -108,6 +108,39 @@ Takes are saved to:
 - **If the link drops while recording,** the take continues as *Take N part 2* once the phone comes back.
 - **Takes list:** click a take to play it, rename it, add notes, trim it (without re-encoding) or open it in Final Cut, CapCut or DaVinci Resolve.
 - **Backup on the phone:** turn on *Also record on iPhone (backup)* in the Record tab to keep a copy on the phone. It appears in the Files app under *On My iPhone → CameraLink*.
+
+## Vertical, horizontal and custom shapes
+
+Everything about the shape of the video lives in **Format → Canvas**, and the most common shapes are also in the toolbar menu.
+
+```
+ Vertical                Horizontal               Custom
+ ┌─────┐                ┌───────────────┐        ┌──────────────────────┐
+ │     │  9:16          │               │ 16:9   │                      │ 2.39:1
+ │     │  4:5 · 3:4     └───────────────┘        └──────────────────────┘
+ │     │  2:3 · 1:1      4:3 · 3:2 · 5:4           any W : H you type
+ └─────┘                 1.91:1 · 21:9
+```
+
+1. **Orientation:** pick *Vertical* or *Horizontal*. Switching turns the current shape: 9:16 becomes 16:9, 4:5 becomes 5:4, 2.39:1 becomes 1:2.39.
+2. **Shape:** each one shows what it's usually for, such as *16:9 · YouTube* or *4:5 · Instagram feed*. Choose **Custom ratio…** to type your own. Decimals are fine. The ⇄ button swaps the two numbers.
+3. **Resolution:** 720p, 1080p, 1440p or 4K. The menu shows the exact pixel size for the current shape. 21:9 at 1080p, for example, is 1920×822. 1440p and 4K switch the camera to its 4K mode automatically, so nothing is upscaled.
+4. **Exact pixel size:** if a platform wants an exact size, type it here.
+
+### Holding the phone
+
+- **Phone mount → Auto** is the default. The phone works out how it's held and turns the picture to match. Hold it upright for vertical shapes and sideways for horizontal ones. The phone's own screen turns too, and the script moves to the end of the screen nearest the front camera.
+- **The orientation is locked during a take,** from the countdown until you press stop. Turn the phone mid-take and the recording keeps its shape; it switches once the take ends. The Mac says so if you do.
+- **Held the wrong way?** Say you chose 16:9 but the phone is upright. The picture still works, but most of the camera image is cropped away. A blue note on the Mac preview and on the phone tells you to turn it.
+- **Fixed mounts** (*Upright*, *Sideways*, *Sideways, flipped*, *Upside down*) are for rigs where the phone can't tell how it's held, such as an overhead shot with the phone lying flat.
+
+### Guides for wide video
+
+The Reels, TikTok and Shorts safe zones only make sense for vertical video, so they're greyed out for horizontal shapes. **Title safe (90%)** works for any shape: keep text inside the dashed box and no TV or player will cut it off.
+
+### OBS and the virtual camera
+
+The OBS wizard builds a scene that matches your canvas: *CameraLink Vertical*, *CameraLink Horizontal* or *CameraLink Square*, sized to the canvas. The virtual camera offers common vertical and horizontal sizes up to 3840×2160. For an unusual custom shape, pick the closest size in OBS and the picture is letterboxed, never stretched.
 
 ## Choosing the camera and microphone
 

@@ -184,6 +184,27 @@ struct FormatPanel: View {
     @Environment(AppModel.self) private var model
     @State private var customW = 1080
     @State private var customH = 1920
+    @State private var ratioW: Double = 2.39
+    @State private var ratioH: Double = 1
+    @State private var editingCustom = false
+    @State private var customError = false
+    /// Remembers the orientation tab for a square canvas (which is neither).
+    @State private var orientationChoice: CameraLinkCore.Canvas.Orientation?
+
+    private var currentOrientation: CameraLinkCore.Canvas.Orientation {
+        let c = model.config.canvas
+        return c.width == c.height ? (orientationChoice ?? .vertical) : c.orientation
+    }
+    private var shapes: [CameraLinkCore.Canvas.Aspect] { currentOrientation == .vertical ? CameraLinkCore.Canvas.Aspect.vertical : CameraLinkCore.Canvas.Aspect.horizontal }
+    private var shapeTag: String {
+        if editingCustom { return "custom" }
+        let a = model.config.canvas.aspect
+        return a == .native ? "custom" : a.rawValue
+    }
+    private func tierSize(_ t: Int) -> IntSize {
+        let p = model.shapeParts
+        return CameraLinkCore.Canvas.fittedSize(ratio: p.w / p.h, tier: t)
+    }
 
     var body: some View {
         @Bindable var model = model
@@ -203,25 +224,56 @@ struct FormatPanel: View {
             }
         }
         PanelSection(title: "Canvas") {
-            Picker("Canvas", selection: $model.config.canvas) {
-                ForEach(Canvas.presets, id: \.self) { Text($0.label).tag($0) }
-                if !Canvas.presets.contains(model.config.canvas) { Text(model.config.canvas.label).tag(model.config.canvas) }
+            Picker("Orientation", selection: Binding(get: { orientationChoice ?? model.config.canvas.orientation },
+                                                     set: { o in orientationChoice = o; model.setOrientation(o) })) {
+                Label("Vertical", systemImage: "rectangle.portrait").tag(CameraLinkCore.Canvas.Orientation.vertical)
+                Label("Horizontal", systemImage: "rectangle").tag(CameraLinkCore.Canvas.Orientation.horizontal)
             }
-            .labelsHidden()
-            HStack {
-                TextField("W", value: $customW, format: .number).frame(width: 60)
-                Text("×")
-                TextField("H", value: $customH, format: .number).frame(width: 60)
-                Button("Use custom") {
-                    model.config.canvas = Canvas(aspect: .custom, width: customW, height: customH)
-                }.controlSize(.small)
-            }
-            Picker("Phone mount", selection: Binding(get: { model.config.canvas.rotation }, set: { r in
-                var c = model.config.canvas; c.rotation = r; model.config.canvas = c
+            .pickerStyle(.segmented).labelsHidden()
+            Picker("Shape", selection: Binding(get: { shapeTag }, set: { tag in
+                if tag == "custom" { editingCustom = true; let p = model.shapeParts; ratioW = p.w; ratioH = p.h }
+                else if let a = CameraLinkCore.Canvas.Aspect(rawValue: tag) { editingCustom = false; model.setShape(a) }
             })) {
-                Text("Upright (portrait)").tag(90); Text("Upside down").tag(270)
-                Text("Landscape").tag(0); Text("Landscape (flipped)").tag(180)
+                ForEach(shapes, id: \.self) { a in Text("\(a.label)  ·  \(a.useCase)").tag(a.rawValue) }
+                Divider()
+                Text(model.config.canvas.aspect == .custom ? "Custom (\(model.config.canvas.ratioText))" : "Custom ratio…").tag("custom")
             }
+            if editingCustom || model.config.canvas.aspect == .custom {
+                HStack(spacing: 4) {
+                    TextField("W", value: $ratioW, format: .number).frame(width: 54)
+                    Text(":")
+                    TextField("H", value: $ratioH, format: .number).frame(width: 54)
+                    Button("Apply") { customError = !model.setCustomShape(w: ratioW, h: ratioH); if !customError { editingCustom = false; orientationChoice = nil } }
+                        .controlSize(.small).keyboardShortcut(.defaultAction)
+                    Button { swap(&ratioW, &ratioH) } label: { Image(systemName: "arrow.left.arrow.right") }
+                        .controlSize(.small).help("Swap width and height")
+                }
+                Text(customError ? "Use a ratio between 1:5 and 5:1, e.g. 2.39 : 1 or 9 : 19.5."
+                                 : "Any ratio, decimals allowed — 2.39:1 cinema, 1.85:1, 9:19.5 phone screen…")
+                    .font(.caption2).foregroundStyle(customError ? .red : .secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Picker("Resolution", selection: Binding(get: { model.config.canvas.tier }, set: { model.setTier($0) })) {
+                ForEach(CameraLinkCore.Canvas.tiers, id: \.self) { t in
+                    let size = tierSize(t)
+                    Text("\(t == 2160 ? "4K" : "\(t)p")  ·  \(size.width)×\(size.height)").tag(t)
+                }
+            }
+            DisclosureGroup("Exact pixel size") {
+                HStack {
+                    TextField("W", value: $customW, format: .number).frame(width: 60)
+                    Text("×")
+                    TextField("H", value: $customH, format: .number).frame(width: 60)
+                    Button("Use") {
+                        let w = min(4096, max(144, customW)), h = min(4096, max(144, customH))
+                        model.config.canvas = CameraLinkCore.Canvas(aspect: .custom, width: w, height: h)
+                    }.controlSize(.small)
+                }
+            }
+            .font(.callout)
+            Picker("Phone mount", selection: Binding(get: { model.mount }, set: { model.config.mount = $0 })) {
+                ForEach(Mount.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .help("Auto follows how the phone is held. Pin a mount for rigs where the phone lies flat or the sensor can't tell.")
             Text(canvasExplanation).font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         PanelSection(title: "Capture") {
@@ -244,7 +296,11 @@ struct FormatPanel: View {
                 .font(.caption2).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         PanelSection(title: "Guides") {
-            Picker("Framing guide", selection: $model.guide) { ForEach(FramingGuide.allCases) { Text($0.label).tag($0) } }
+            Picker("Framing guide", selection: $model.guide) {
+                ForEach(FramingGuide.allCases) { g in
+                    Text(g.label).tag(g).disabled(g.verticalOnly && !model.config.canvas.isPortrait)
+                }
+            }
             Toggle("Grid", isOn: $model.showGrid)
             Toggle("Center cross", isOn: $model.showCenter)
             Toggle("Face framing assistant", isOn: $model.showFaceGuide)
@@ -254,13 +310,18 @@ struct FormatPanel: View {
     var canvasExplanation: String {
         let c = model.effectiveConfig
         let sensor = c.captureHeight >= 2160 ? IntSize(width: 3840, height: 2160) : IntSize(width: 1920, height: 1080)
-        let rotated = CanvasGeometry.rotatedSize(sensor: sensor, rotation: c.canvas.rotation)
+        let rotation = model.phoneRotation
+        let rotated = CanvasGeometry.rotatedSize(sensor: sensor, rotation: rotation)
         let out = CanvasGeometry.outputSize(source: rotated, canvas: c.canvas)
         let crop = CanvasGeometry.cropRect(source: rotated, canvas: c.canvas)
-        var s = "Sensor \(sensor.width)×\(sensor.height) → rotated \(rotated.width)×\(rotated.height)"
+        let held = Mount.isPortrait(rotation: rotation) ? "upright" : "sideways"
+        var s = "Phone \(held)\(model.status?.rotation == nil ? " (expected)" : ""): sensor \(sensor.width)×\(sensor.height) → \(rotated.width)×\(rotated.height)"
         if crop.width != rotated.width || crop.height != rotated.height { s += " → crop \(crop.width)×\(crop.height)" }
         s += " → output \(out.width)×\(out.height)."
         if out.width != c.canvas.width || out.height != c.canvas.height { s += " (Clamped: no upscaling. Choose 4K sensor mode for \(c.canvas.width)×\(c.canvas.height).)" }
+        if CanvasGeometry.coverage(source: rotated, canvas: c.canvas) < 0.5 {
+            s += c.canvas.isPortrait ? " Hold the phone upright for full quality." : " Turn the phone sideways for full quality."
+        }
         return s
     }
 
@@ -395,6 +456,41 @@ struct OBSPanel: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// Toolbar canvas menu: the common shapes for both orientations at the current resolution.
+struct CanvasToolbarPicker: View {
+    @Environment(AppModel.self) private var model
+    var body: some View {
+        Menu {
+            Section("Vertical") {
+                ForEach(CameraLinkCore.Canvas.Aspect.vertical, id: \.self) { a in item(a) }
+            }
+            Section("Horizontal") {
+                ForEach(CameraLinkCore.Canvas.Aspect.horizontal.filter { $0 != .square }, id: \.self) { a in item(a) }
+            }
+            if model.config.canvas.aspect == .custom {
+                Divider()
+                Text("Custom · \(model.config.canvas.label)")
+            }
+            Divider()
+            Text("Custom ratios: Inspector → Format").font(.caption)
+        } label: {
+            Label(model.config.canvas.label, systemImage: model.config.canvas.isPortrait ? "rectangle.portrait" : "rectangle")
+                .labelStyle(.titleAndIcon)
+        }
+        .frame(width: 200)
+        .help("Output canvas — what the recording and OBS receive")
+    }
+
+    private func item(_ a: CameraLinkCore.Canvas.Aspect) -> some View {
+        Button {
+            model.setShape(a)
+        } label: {
+            let on = model.config.canvas.aspect == a
+            Label("\(a.label)  \(a.useCase)", systemImage: on ? "checkmark" : "")
         }
     }
 }

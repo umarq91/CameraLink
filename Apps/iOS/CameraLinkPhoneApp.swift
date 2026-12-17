@@ -33,7 +33,7 @@ struct PhoneRootView: View {
         ZStack {
             Color.black.ignoresSafeArea()
             if model.cameraAuthorized {
-                CameraPreview(session: model.capture.session, rotation: 90)
+                CameraPreview(session: model.capture.session)
                     .ignoresSafeArea()
                     .opacity(model.screenDimmed ? 0 : 1)
             } else {
@@ -188,6 +188,12 @@ struct PrompterBand: View {
     var body: some View {
         GeometryReader { g in
             let full = g.size.height + g.safeAreaInsets.top
+            // Sideways, the front camera is at one end of the screen: keep the script in the half next to it,
+            // so the eyes stay near the lens (and the rest of the preview stays visible).
+            let landscape = g.size.width > g.size.height
+            let lensOnLeft = PhoneScreen.lensOnLeft
+            HStack(spacing: 0) {
+            if landscape && !lensOnLeft { Spacer(minLength: 0) }
             VStack(spacing: 0) {
                 // The script; the controls get their own strip below so they never cover the reading line.
                 TimelineView(.animation(paused: !state.playing || scrubProgress != nil)) { ctx in
@@ -237,8 +243,20 @@ struct PrompterBand: View {
                     }
                 Spacer(minLength: 0)
             }
+            .frame(width: landscape ? g.size.width * 0.56 : g.size.width)
+            if landscape && lensOnLeft { Spacer(minLength: 0) }
+            }
             .offset(y: -g.safeAreaInsets.top)
         }
+    }
+}
+
+enum PhoneScreen {
+    /// In landscape: is the camera end of the phone on the left of the screen?
+    /// Interface landscape-right = top of the phone (camera) on the left.
+    @MainActor static var lensOnLeft: Bool {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        return scene?.effectiveGeometry.interfaceOrientation != .landscapeLeft
     }
 }
 
@@ -404,6 +422,10 @@ struct Overlay: View {
             HStack(spacing: 8) {
                 LinkBadge()
                 Spacer(minLength: 4)
+                if model.macRecording {
+                    Chip { Circle().fill(.red).frame(width: 7, height: 7); Text("REC") }
+                        .accessibilityLabel("Recording on the Mac")
+                }
                 if model.backupRecording {
                     Chip { Circle().fill(.red).frame(width: 7, height: 7); Text("Backup") }
                 }
@@ -414,6 +436,7 @@ struct Overlay: View {
             if case .connected = model.link {
                 HStack {
                     Chip {
+                        Image(systemName: model.outputSize.width > model.outputSize.height ? "rectangle" : "rectangle.portrait")
                         Text("\(model.outputSize.width)×\(model.outputSize.height)")
                         Text("·").foregroundStyle(.secondary)
                         Text("\(Int(model.fps.rounded())) fps")
@@ -427,6 +450,7 @@ struct Overlay: View {
                 .padding(.horizontal)
             }
 
+            if let h = model.orientationHint { Banner(text: h, icon: "rotate.right", color: .blue) }
             if let i = model.interruption { Banner(text: i, icon: "pause.circle.fill", color: .orange) }
             if let e = model.lastError { Banner(text: e, icon: "exclamationmark.triangle.fill", color: .red) }
             if let p = model.pairMessage { Banner(text: p, icon: "checkmark.circle.fill", color: .green) }
@@ -555,25 +579,45 @@ struct PairingsList: View {
     }
 }
 
-/// The phone's own clean preview (AVCaptureVideoPreviewLayer — no extra decode/encode cost).
+/// The phone's own clean preview (AVCaptureVideoPreviewLayer — no extra decode/encode cost). Kept upright in any
+/// orientation by Apple's rotation coordinator, which knows both how the phone is held and how the screen is turned.
 struct CameraPreview: UIViewRepresentable {
     let session: AVCaptureSession
-    let rotation: CGFloat
 
     final class PreviewView: UIView {
         override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
         var previewLayer: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
-        var rotation: CGFloat = 90
+        private var coordinator: AVCaptureDevice.RotationCoordinator?
+        private var observation: NSKeyValueObservation?
         private var timer: Timer?
-        // The preview connection appears only after the session is configured; re-apply rotation until it sticks.
+
+        // The preview connection appears only after the session is configured, and the camera can change:
+        // check twice a second (cheap) and follow the coordinator in between.
         override func didMoveToWindow() {
             super.didMoveToWindow()
             timer?.invalidate()
-            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] t in
-                guard let self, let c = self.previewLayer.connection else { return }
-                if c.isVideoRotationAngleSupported(self.rotation) { c.videoRotationAngle = self.rotation }
-                if c.videoRotationAngle == self.rotation { t.invalidate() }
+            guard window != nil else { return }
+            timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.sync() }
+            sync()
+        }
+
+        private func sync() {
+            guard let conn = previewLayer.connection,
+                  let dev = (conn.inputPorts.first?.input as? AVCaptureDeviceInput)?.device else { return }
+            if coordinator?.device != dev {
+                let c = AVCaptureDevice.RotationCoordinator(device: dev, previewLayer: previewLayer)
+                coordinator = c
+                observation = c.observe(\.videoRotationAngleForHorizonLevelPreview, options: [.new]) { [weak self] c, _ in
+                    let a = c.videoRotationAngleForHorizonLevelPreview
+                    DispatchQueue.main.async { self?.applyAngle(a) }
+                }
             }
+            if let c = coordinator { applyAngle(c.videoRotationAngleForHorizonLevelPreview) }
+        }
+
+        private func applyAngle(_ a: CGFloat) {
+            guard let c = previewLayer.connection, c.videoRotationAngle != a, c.isVideoRotationAngleSupported(a) else { return }
+            c.videoRotationAngle = a
         }
     }
 
@@ -581,11 +625,8 @@ struct CameraPreview: UIViewRepresentable {
         let v = PreviewView()
         v.previewLayer.session = session
         v.previewLayer.videoGravity = .resizeAspect
-        v.rotation = rotation
         return v
     }
 
-    func updateUIView(_ v: PreviewView, context: Context) {
-        if let c = v.previewLayer.connection, c.isVideoRotationAngleSupported(rotation) { c.videoRotationAngle = rotation }
-    }
+    func updateUIView(_ v: PreviewView, context: Context) {}
 }

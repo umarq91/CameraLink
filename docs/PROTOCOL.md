@@ -47,8 +47,15 @@ Tagged by `"type"`. Unknown types are ignored, so newer peers stay compatible wi
 
 // mac→phone: desired stream configuration (idempotent; phone reconfigures)
 {"type":"config","config":{"cameraID":"…","captureHeight":1080,"fps":30,
-  "canvas":{"aspect":"9:16","width":1080,"height":1920},"codec":"hevc","bitrateKbps":20000,
-  "stabilization":"standard","hdr":false,"phoneAudio":false,"localBackup":false}}
+  "canvas":{"aspect":"9:16","width":1080,"height":1920,"rotation":90},"codec":"hevc","bitrateKbps":20000,
+  "stabilization":"standard","hdr":false,"phoneAudio":false,"localBackup":false,
+  "mount":"auto"}}                               // auto | upright | sideways | sidewaysFlipped | upsideDown
+
+// a custom shape: the size is the truth, ratioLabel is only what the user typed
+  "canvas":{"aspect":"custom","width":1920,"height":804,"rotation":0,"ratioLabel":"2.39:1"}
+
+// mac→phone: a take started (countdown included) / stopped. While true the phone keeps its orientation.
+{"type":"recording","active":true}
 
 // mac→phone: camera controls (all fields optional; only the ones present are applied)
 {"type":"control","control":{"zoom":2.0,"focus":{"mode":"locked","lensPosition":0.6},
@@ -59,9 +66,23 @@ Tagged by `"type"`. Unknown types are ignored, so newer peers stay compatible wi
 {"type":"requestKeyframe"}                       // mac→phone (e.g. on record start/resume)
 {"type":"status","status":{"battery":0.82,"charging":true,"thermal":"nominal",
   "fps":30.0,"bitrateKbps":19800,"width":1080,"height":1920,"cameraID":"…",
-  "backupRecording":false}}                       // phone→mac, every 1 s
+  "backupRecording":false,
+  "rotation":90,                                  // rotation the camera is using (0/90/180/270)
+  "deviceRotation":0}}                            // how the phone is held right now; phone→mac every 1 s and on change
 {"type":"error","error":{"code":"cameraUnavailable","message":"…"}}
 ```
+
+### Orientation and shapes
+
+- The Mac picks the **canvas** (any even width × height) and the **mount**. The phone picks the rotation:
+  - a fixed mount always wins;
+  - `auto` follows the phone's horizon-level angle (`AVCaptureDevice.RotationCoordinator`);
+  - while a `recording` is active, `auto` keeps the rotation it had, so the frame size never changes mid-take.
+- The rotated camera frame is then centre-cropped to the canvas shape and scaled down if needed, never up. The phone reports the result in `status.width/height` and `status.rotation`.
+- **Compatibility.**
+  - An older Mac sends no `mount`, so the phone uses `canvas.rotation` exactly as before.
+  - An older phone ignores `mount` and `recording`.
+  - An `aspect` value this build doesn't know decodes as `custom`, since the size still says the shape.
 
 ### Teleprompter
 

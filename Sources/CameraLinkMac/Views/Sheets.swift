@@ -72,14 +72,15 @@ struct OBSWizard: View {
                 if case .connected(let v) = model.obs.phase { Label("OBS \(v)", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
             }
             Divider()
-            Toggle("Set OBS canvas to 1080×1920 (vertical)", isOn: $setCanvas)
-            Text("Creates the scene “CameraLink Vertical” with the iPhone camera filling the canvas.").font(.caption).foregroundStyle(.secondary)
+            Toggle("Set OBS canvas to \(model.config.canvas.width)×\(model.config.canvas.height) (\(orientationWord))", isOn: $setCanvas)
+            Text("Creates the scene “\(sceneName)” with the iPhone camera filling the canvas. Change the canvas in CameraLink first if you want a different shape.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             ForEach(model.obs.log, id: \.self) { Label($0, systemImage: "checkmark").font(.caption) }
             if let error { Text(error).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }
-                Button(done ? "Done ✓" : "Create vertical scene") { Task { await setUp() } }
+                Button(done ? "Done ✓" : "Create \(orientationWord) scene") { Task { await setUp() } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(working || { if case .connected = model.obs.phase { return false }; return true }())
             }
@@ -104,6 +105,12 @@ struct OBSWizard: View {
         }
     }
 
+    private var orientationWord: String {
+        let c = model.config.canvas
+        return c.width == c.height ? "square" : (c.isPortrait ? "vertical" : "horizontal")
+    }
+    private var sceneName: String { "CameraLink \(orientationWord.capitalized)" }
+
     private func connect() async {
         error = nil
         do { try await model.obs.connect() } catch { self.error = error.localizedDescription }
@@ -114,7 +121,7 @@ struct OBSWizard: View {
         defer { working = false }
         let c = model.config.canvas
         do {
-            try await model.obs.setUpVerticalScene(width: c.width, height: c.height, fps: model.effectiveConfig.fps, setCanvas: setCanvas)
+            try await model.obs.setUpScene(sceneName: sceneName, width: c.width, height: c.height, fps: model.effectiveConfig.fps, setCanvas: setCanvas)
             done = true
         } catch { self.error = error.localizedDescription }
     }

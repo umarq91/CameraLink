@@ -27,8 +27,13 @@ CameraLink is a small iPhone app and a Mac app that talk to each other directly.
 
 ## What it does
 
-### 📱 Real vertical video
-The camera turns the image sideways before it's encoded, so a 9:16 recording really is 1080×1920 pixels (or 1440×2560 / 2160×3840 in 4K). There's no rotation flag in the file for some app to ignore, and nothing is stretched. 4:5 and 1:1 are clean crops of that frame.
+### 📱 Real vertical video, horizontal too, or any shape you like
+The camera turns the image before it's encoded, so a 9:16 recording really is 1080×1920 pixels (or 1440×2560 / 2160×3840 in 4K). There's no rotation flag in the file for some app to ignore, and nothing is stretched.
+
+- **Vertical:** 9:16, 4:5, 3:4, 2:3, 1:1.
+- **Horizontal:** 16:9, 4:3, 3:2, 5:4, 1.91:1, 21:9.
+- **Custom:** type any ratio, like 2.39 : 1 for a cinema look or 9 : 19.5 for a phone-screen shape, and pick 720p up to 4K.
+- **The phone follows how you hold it.** Turn it sideways for horizontal and the picture turns with it. During a take the orientation is locked, so a bump can't flip your file halfway through. If you hold it the wrong way for the shape you chose, both screens tell you.
 
 ### 🔌 Plug in, or go wireless
 - **USB:** plug the phone in, open CameraLink, and it connects on its own. This has the lowest delay, about 90 ms on an iPhone 14 Pro Max.

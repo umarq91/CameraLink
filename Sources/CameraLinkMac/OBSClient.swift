@@ -151,9 +151,10 @@ final class OBSClient {
 
     // MARK: Setup wizard
 
-    /// Creates a 1080×1920 vertical scene with the CameraLink virtual camera as a full-canvas source.
+    /// Creates a scene (sized to the CameraLink canvas — vertical, horizontal or custom) with the CameraLink virtual
+    /// camera as a full-canvas source.
     /// `setCanvas` changes OBS's base/output resolution (OBS refuses while streaming/recording).
-    func setUpVerticalScene(sceneName: String = "CameraLink Vertical", width: Int = 1080, height: Int = 1920,
+    func setUpScene(sceneName: String = "CameraLink Vertical", width: Int = 1080, height: Int = 1920,
                             fps: Int = 30, setCanvas: Bool, deviceNameContains: String = "CameraLink") async throws {
         log = []
         func note(_ s: String) { log.append(s); Log.obs.info("\(s)") }

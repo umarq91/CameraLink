@@ -57,9 +57,9 @@ Camera tab → **Look → Smooth skin**. It's subtle, face-only, and done on the
 
 ## 5. OBS
 1. In OBS: **Tools → WebSocket Server Settings → Enable WebSocket server**.
-2. In CameraLink: Inspector → OBS → **OBS setup wizard…** → Connect → **Create vertical scene**.
-   The wizard reads the port and password from OBS's own settings file. It sets the canvas to 1080×1920, creates the scene "CameraLink Vertical", adds the `CameraLink iPhone Camera` device, and fits it to the canvas.
-3. Manual alternative: add **Video Capture Device → CameraLink iPhone Camera**, set the resolution to 1080×1920, and set the canvas (Settings → Video) to 1080×1920.
+2. In CameraLink: Inspector → OBS → **OBS setup wizard…** → Connect → **Create vertical scene** (or *horizontal* / *square*, following your canvas).
+   The wizard reads the port and password from OBS's own settings file. It sets the OBS canvas to your CameraLink canvas (e.g. 1080×1920 or 1920×1080), creates the scene "CameraLink Vertical" / "CameraLink Horizontal", adds the `CameraLink iPhone Camera` device, and fits it to the canvas.
+3. Manual alternative: add **Video Capture Device → CameraLink iPhone Camera**, set its resolution to your canvas size, and set the canvas (Settings → Video) to match. A custom shape with no exact size in the list is letterboxed, never stretched.
 
 ## Recordings
 Recordings are saved to `~/Movies/CameraLink/<date>/<project>/<Project> Take N.mp4` (the folder is configurable), each with a `.camlink` sidecar (metadata, notes). Phone backups are in the Files app → On My iPhone → CameraLink, or in Finder → iPhone → Files.

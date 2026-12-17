@@ -13,7 +13,7 @@ struct RecordingPreset: Codable, Identifiable, Hashable {
 }
 
 enum FramingGuide: String, Codable, CaseIterable, Identifiable {
-    case none, reels, tiktok, shorts, thirds, center
+    case none, reels, tiktok, shorts, titleSafe, thirds, center
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -21,6 +21,7 @@ enum FramingGuide: String, Codable, CaseIterable, Identifiable {
         case .reels: "Reels safe zone"
         case .tiktok: "TikTok safe zone"
         case .shorts: "Shorts safe zone"
+        case .titleSafe: "Title safe (90%)"
         case .thirds: "Rule of thirds"
         case .center: "Center cross"
         }
@@ -33,9 +34,12 @@ enum FramingGuide: String, Codable, CaseIterable, Identifiable {
         case .reels: (0.14, 0.35, 0.06, 0.06)   // 1080×1920: ~270 px top, ~670 px bottom
         case .tiktok: (0.08, 0.25, 0.06, 0.15)  // right column of action buttons
         case .shorts: (0.10, 0.25, 0.06, 0.13)
+        case .titleSafe: (0.05, 0.05, 0.05, 0.05)   // broadcast title-safe: keep text inside the middle 90%
         default: nil
         }
     }
+    /// Platform safe zones describe vertical apps; they mean nothing on a horizontal frame.
+    var verticalOnly: Bool { self == .reels || self == .tiktok || self == .shorts }
 }
 
 enum PresetLibrary {
@@ -51,6 +55,8 @@ enum PresetLibrary {
         RecordingPreset(name: "Talking Head 4K Vertical", stream: StreamConfig(captureHeight: 2160, fps: 25, canvas: .portrait2160, codec: .hevc, bitrateKbps: 50_000),
                         container: .mov, guide: .thirds, builtIn: true),
         RecordingPreset(name: "Podcast 16:9", stream: StreamConfig(captureHeight: 1080, fps: 30, canvas: .landscape1080, codec: .hevc, bitrateKbps: 16_000),
+                        container: .mov, guide: .thirds, builtIn: true),
+        RecordingPreset(name: "Cinematic 2.39:1", stream: StreamConfig(captureHeight: 2160, fps: 24, canvas: Canvas.custom(w: 2.39, h: 1, tier: 2160)!, codec: .hevc, bitrateKbps: 50_000),
                         container: .mov, guide: .thirds, builtIn: true),
         RecordingPreset(name: "Tutorial / Feed 4:5", stream: StreamConfig(captureHeight: 1080, fps: 30, canvas: .feed4x5, codec: .hevc, bitrateKbps: 16_000),
                         container: .mp4, guide: .center, builtIn: true),

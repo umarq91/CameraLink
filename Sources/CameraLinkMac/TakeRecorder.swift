@@ -28,7 +28,8 @@ final class TakeRecorder {
     enum State: Equatable { case idle, countdown(Int), recording, paused, finishing }
     enum Container: String, CaseIterable, Codable { case mov, mp4 }
 
-    private(set) var state: State = .idle
+    private(set) var state: State = .idle { didSet { if state != oldValue { onStateChange?(state) } } }
+    @ObservationIgnored var onStateChange: ((State) -> Void)?
     private(set) var elapsed: TimeInterval = 0
     private(set) var lastError: String?
     private(set) var takes: [TakeMetadata] = []
@@ -196,7 +197,8 @@ final class TakeRecorder {
         requestKeyframe?()
     }
 
-    func setAudioFormat(_ f: CMFormatDescription?) { queue.async { if self.writer == nil { self.audioFormat = f } } }
+    /// Callable from any queue (the phone-audio path calls it on the media queue). Only before a segment's writer exists.
+    nonisolated func setAudioFormat(_ f: CMFormatDescription?) { queue.async { if self.writer == nil, f != nil { self.audioFormat = f } } }
     func setAudioOffset(ms: Double) { queue.async { self.audioOffset = CMTime(seconds: ms / 1000, preferredTimescale: 48000) } }
 
     // MARK: Sample intake (any queue)

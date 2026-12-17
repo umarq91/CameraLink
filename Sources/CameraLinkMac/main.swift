@@ -12,6 +12,8 @@ struct CameraLinkApp: App {
                 .onAppear { model.start() }
         }
         .defaultSize(width: 1500, height: 940)
+        // Always open the main window at launch, even if it was closed when the app last quit.
+        .defaultLaunchBehavior(.presented)
 
         // Opened only on request (Script tab or View menu) — never shown by default.
         Window("Teleprompter", id: "prompter") {
